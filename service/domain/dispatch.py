@@ -1,9 +1,8 @@
 """Issue reproducible online decisions, manage leases, and gate shadow promotion."""
-from hashlib import blake2s
 import json
 from ..codec import encode, payload_hash
 from ..errors import ServiceError
-from . import editions, events, live_sources
+from . import editions, events, holdout, live_sources
 
 
 def configure(db):
@@ -12,6 +11,11 @@ def configure(db):
         segment TEXT NOT NULL, epoch INTEGER NOT NULL REFERENCES transition(epoch),
         at INTEGER NOT NULL, item TEXT, request_hash TEXT NOT NULL, result TEXT NOT NULL
     )''')
+    # Forward-compatible columns for sticky segment holdout cohorts.
+    columns = {row['name'] for row in db.execute('PRAGMA table_info(dispatch_receipt)')}
+    for name, declaration in (('identity', 'TEXT'), ('cohort', 'TEXT'), ('route', 'TEXT')):
+        if name not in columns:
+            db.execute(f'ALTER TABLE dispatch_receipt ADD COLUMN {name} {declaration}')
     db.execute('''CREATE TABLE IF NOT EXISTS traffic_lease(
         subject TEXT NOT NULL, family TEXT NOT NULL, scope TEXT NOT NULL,
         started INTEGER NOT NULL, expiry INTEGER NOT NULL,
@@ -24,16 +28,22 @@ def configure(db):
     )''')
 
 
-def evaluate(db, request, active, policy):
+def evaluate(db, request, active, policy, *, persist_assignment=True):
     candidate_status = {}
     for key in active['entries']:
         candidate_status[key] = live_sources.view(db, request['scope'], key, request['at'], active['ttl'])
     history = events.current(db, request['scope'], active['epoch'], request['at'])
-    digest = blake2s(f"{active['edition']}:{policy.assignment_key(request)}".encode(), digest_size=8).digest()
-    bucket = int.from_bytes(digest, 'big') % 10_000
+    assignment = holdout.resolve(db, request, active, policy, persist=persist_assignment)
+    bucket = assignment['bucket']
     ranked = policy.select(active, request['input'], candidate_status, history, bucket)
+    selected_row, routing = policy.route_selection(
+        ranked, active, assignment['cohort'], assignment.get('control_item'))
     return {'edition': active['edition'], 'epoch': active['epoch'], 'bucket': bucket,
-            'selected': ranked[0]['key'] if ranked else None, 'results': ranked,
+            'group': assignment['cohort'], 'cohort': assignment['cohort'],
+            'assignment': {'key': assignment['identity'], 'subject': assignment.get('subject'),
+                           'control_item': assignment.get('control_item')},
+            'routing': routing,
+            'selected': selected_row['key'] if selected_row else None, 'results': ranked,
             'sources': {key: {k: v for k, v in state.items() if k != 'values'}
                         for key, state in candidate_status.items()}}
 
@@ -75,9 +85,11 @@ def run(db, data, policy):
             raise ServiceError(409, 'receipt_invalidated', 'Live decision changed since this receipt was issued')
         return {**output, 'reused': True}
     lease(db, request, output, active, policy)
-    db.execute('''INSERT INTO dispatch_receipt(receipt,scope,segment,epoch,at,item,request_hash,result)
-        VALUES(?,?,?,?,?,?,?,?)''', (receipt, request['scope'], policy.segment(request['input']), active['epoch'],
-                                    request['at'], output['selected'], signature, encode(output)))
+    db.execute('''INSERT INTO dispatch_receipt(receipt,scope,segment,epoch,at,item,request_hash,result,
+        identity,cohort,route) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+               (receipt, request['scope'], policy.segment(request['input']), active['epoch'],
+                request['at'], output['selected'], signature, encode(output),
+                output['assignment']['key'], output['cohort'], output['routing']['mode']))
     return {**output, 'reused': False}
 
 
@@ -97,8 +109,9 @@ def mirror(db, data, policy):
     candidate = editions.get(db, version)
     if version <= current['edition'] or request['at'] < current['event_time']:
         raise ServiceError(409, 'unsuitable_shadow', 'Mirror against a future edition and current epoch')
-    left = evaluate(db, request, current, policy)['results']
-    right = evaluate(db, request, {**candidate, 'epoch': current['epoch']}, policy)['results']
+    left = evaluate(db, request, current, policy, persist_assignment=False)['results']
+    right = evaluate(db, request, {**candidate, 'epoch': current['epoch']}, policy,
+                     persist_assignment=False)['results']
     result = policy.compare(left, right, request['input'])
     record = {'edition': version, 'epoch': current['epoch'], 'input_digest': payload_hash(request), **result}
     checksum = live_sources.watermark(db, request['scope'])

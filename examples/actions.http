@@ -151,3 +151,60 @@ Content-Type: application/json
   "max_lag_ms": 250,
   "cue": "last-lap"
 }
+
+###
+# 8. Segment holdout: stage with 20% control (holdout_bp=2000).
+#    Requests carrying the same "subject" always keep the same group.
+POST {{base}}/v1/actions/stage-scoreboard-program
+Content-Type: application/json
+
+{
+  "name": "holdout-race",
+  "baseline": "aux-board",
+  "ttl": 60,
+  "budget": 200,
+  "min_sample": 1,
+  "scope_floor": 1,
+  "holdout_bp": 2000,
+  "holdout_fallback": "screen",
+  "entries": [
+    {"key": "aux-board", "label": "aux-board unit", "channels": ["lap"], "height": 90,
+     "caption_columns": 80, "audio": true, "manual": true, "static_brightness": 1800},
+    {"key": "track-board", "label": "track-board unit", "channels": ["lap"], "height": 75,
+     "caption_columns": 90, "audio": true, "manual": false, "static_brightness": 2100}
+  ]
+}
+
+###
+# 9. Decide for a stable audience number; response includes group/cohort/bucket/routing.
+POST {{base}}/v1/actions/choose-announcement-output
+Content-Type: application/json
+
+{
+  "scope": "river-track",
+  "at": 110,
+  "receipt": "hold-control-1",
+  "subject": "fan-01",
+  "discipline": "wheelchair-racing",
+  "channel": "lap",
+  "reading_distance": 28,
+  "entries": 5,
+  "requires_audio": true,
+  "min_nits": 1500,
+  "max_lag_ms": 250,
+  "cue": "last-lap"
+}
+
+###
+# 10. Group readback with rates, affected control viewers and fallback cost.
+POST {{base}}/v1/actions/read-holdout-summary
+Content-Type: application/json
+
+{ "scope": "river-track", "epoch": 1, "at": 250 }
+
+###
+# 11. Impact only: affected audiences and screen-vs-sample cost.
+POST {{base}}/v1/actions/read-holdout-impact
+Content-Type: application/json
+
+{ "scope": "river-track", "at": 250 }

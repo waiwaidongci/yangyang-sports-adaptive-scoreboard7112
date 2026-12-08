@@ -1,0 +1,188 @@
+[
+  {
+    "action": "stage-scoreboard-program",
+    "data": {
+      "name": "holdout-race",
+      "baseline": "aux-board",
+      "ttl": 60,
+      "budget": 200,
+      "min_sample": 1,
+      "scope_floor": 1,
+      "holdout_bp": 2000,
+      "entries": [
+        {
+          "key": "aux-board",
+          "label": "aux-board operations unit",
+          "channels": ["lap"],
+          "height": 90,
+          "caption_columns": 80,
+          "audio": true,
+          "manual": true,
+          "static_brightness": 1800
+        },
+        {
+          "key": "track-board",
+          "label": "track-board operations unit",
+          "channels": ["lap"],
+          "height": 75,
+          "caption_columns": 90,
+          "audio": true,
+          "manual": false,
+          "static_brightness": 2100
+        },
+        { "key": "dirty-source" }
+      ]
+    },
+    "expect": { "edition": 1, "accepted": 2 }
+  },
+  {
+    "action": "activate-scoreboard-program",
+    "data": { "edition": 1, "epoch": 0, "at": 80 },
+    "expect": { "edition": 1, "epoch": 1 }
+  },
+  {
+    "action": "bind-display-controller",
+    "data": { "scope": "river-track", "key": "aux-board", "expected_generation": 0, "at": 90 },
+    "expect": { "generation": 1 }
+  },
+  {
+    "action": "ingest-scoreboard-frame",
+    "data": {
+      "scope": "river-track", "key": "aux-board", "generation": 1, "sequence": 1, "at": 100,
+      "schema": 1,
+      "payload": { "connected": true, "nits": 2000 }
+    },
+    "expect": { "recorded": "usable" }
+  },
+  {
+    "action": "bind-display-controller",
+    "data": { "scope": "river-track", "key": "track-board", "expected_generation": 0, "at": 90 },
+    "expect": { "generation": 1 }
+  },
+  {
+    "action": "ingest-scoreboard-frame",
+    "data": {
+      "scope": "river-track", "key": "track-board", "generation": 1, "sequence": 1, "at": 100,
+      "schema": 2,
+      "payload": {
+        "playable": true, "measured_nits": 2300, "audio_sync_ms": 60,
+        "frame_age_ms": 100, "cues": ["last-lap"]
+      }
+    },
+    "expect": { "recorded": "usable" }
+  },
+  {
+    "action": "choose-announcement-output",
+    "data": {
+      "scope": "river-track", "at": 110, "receipt": "hold-control-1", "subject": "fan-01",
+      "discipline": "wheelchair-racing", "channel": "lap", "reading_distance": 28,
+      "entries": 5, "requires_audio": true, "min_nits": 1500, "max_lag_ms": 250, "cue": "last-lap"
+    },
+    "expect": { "selected": "aux-board", "group": "control", "bucket": 1995, "epoch": 1 }
+  },
+  {
+    "action": "choose-announcement-output",
+    "data": {
+      "scope": "river-track", "at": 112, "receipt": "hold-control-2", "subject": "fan-01",
+      "discipline": "wheelchair-racing", "channel": "lap", "reading_distance": 28,
+      "entries": 5, "requires_audio": true, "min_nits": 1500, "max_lag_ms": 250, "cue": "last-lap"
+    },
+    "expect": { "selected": "aux-board", "group": "control", "bucket": 1995 }
+  },
+  {
+    "action": "choose-announcement-output",
+    "data": {
+      "scope": "river-track", "at": 110, "receipt": "hold-treatment-1", "subject": "audience-001",
+      "discipline": "wheelchair-racing", "channel": "lap", "reading_distance": 28,
+      "entries": 5, "requires_audio": true, "min_nits": 1500, "max_lag_ms": 250, "cue": "last-lap"
+    },
+    "expect": { "selected": "track-board", "group": "treatment", "bucket": 2559 }
+  },
+  {
+    "action": "record-announcement-result",
+    "data": {
+      "receipt": "hold-control-1", "event": "result-control-first",
+      "at": 112, "received": 250, "label": "announcement_read"
+    },
+    "expect": { "recorded": true, "item": "aux-board", "group": "control" }
+  },
+  {
+    "action": "read-feedback-summary",
+    "data": { "scope": "river-track", "epoch": 1, "at": 250 }
+  },
+  {
+    "action": "read-holdout-summary",
+    "data": { "scope": "river-track", "epoch": 1, "at": 250 },
+    "expect": { "holdout_bp": 2000, "fallback_policy": "screen" }
+  },
+  {
+    "action": "stage-scoreboard-program",
+    "data": {
+      "name": "control-retired-v2",
+      "baseline": "track-board",
+      "ttl": 60,
+      "budget": 200,
+      "min_sample": 1,
+      "scope_floor": 1,
+      "holdout_bp": 0,
+      "holdout_fallback": "screen",
+      "entries": [
+        {
+          "key": "track-board",
+          "label": "track-board operations unit",
+          "channels": ["lap"],
+          "height": 75,
+          "caption_columns": 90,
+          "audio": true,
+          "manual": false,
+          "static_brightness": 2100
+        },
+        {
+          "key": "third-board",
+          "label": "third board operations unit",
+          "channels": ["lap"],
+          "height": 80,
+          "caption_columns": 90,
+          "audio": true,
+          "manual": false,
+          "static_brightness": 2100
+        }
+      ]
+    },
+    "expect": { "edition": 2, "accepted": 2 }
+  },
+  {
+    "action": "activate-scoreboard-program",
+    "data": { "edition": 2, "epoch": 1, "at": 170 },
+    "expect": { "edition": 2, "epoch": 2 }
+  },
+  {
+    "action": "ingest-scoreboard-frame",
+    "data": {
+      "scope": "river-track", "key": "track-board", "generation": 1, "sequence": 2, "at": 165,
+      "schema": 2,
+      "payload": {
+        "playable": true, "measured_nits": 2300, "audio_sync_ms": 60,
+        "frame_age_ms": 100, "cues": ["last-lap"]
+      }
+    },
+    "expect": { "recorded": "usable" }
+  },
+  {
+    "action": "choose-announcement-output",
+    "data": {
+      "scope": "river-track", "at": 175, "receipt": "hold-control-v2", "subject": "fan-01",
+      "discipline": "wheelchair-racing", "channel": "lap", "reading_distance": 28,
+      "entries": 5, "requires_audio": true, "min_nits": 1500, "max_lag_ms": 250, "cue": "last-lap"
+    },
+    "expect": { "selected": "track-board", "group": "control", "epoch": 2 }
+  },
+  {
+    "action": "read-holdout-summary",
+    "data": { "scope": "river-track", "epoch": 2, "at": 180 }
+  },
+  {
+    "action": "read-holdout-impact",
+    "data": { "scope": "river-track", "at": 180 }
+  }
+]

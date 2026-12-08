@@ -1,6 +1,30 @@
 """Decision inputs, operator previews, and the service-specific policy."""
+import re
 import unicodedata
+from hashlib import blake2s
 from .editions import identifier, identifiers, integer, switch
+
+SUBJECT_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,63}\Z')
+
+COHORT_CONTROL = 'control'
+COHORT_TREATMENT = 'treatment'
+BUCKET_MOD = 10_000
+
+#: What the system does with a control-cohort audience when the control board
+#: is no longer usable in the active edition. ``screen`` keeps the picture on
+#: the best admissible board (the control sample is flagged as crossed);
+#: ``sample`` withholds the exposure so the control cohort stays pure.
+FALLBACK_SCREEN = 'screen'
+FALLBACK_SAMPLE = 'sample'
+_FALLBACK_ALIASES = {
+    'screen': FALLBACK_SCREEN, 'keep-screen': FALLBACK_SCREEN,
+    'preserve-screen': FALLBACK_SCREEN, 'picture': FALLBACK_SCREEN,
+    '保画面': FALLBACK_SCREEN, '画面': FALLBACK_SCREEN, 'continue': FALLBACK_SCREEN,
+    'sample': FALLBACK_SAMPLE, 'keep-sample': FALLBACK_SAMPLE,
+    'preserve-sample': FALLBACK_SAMPLE, 'protect-sample': FALLBACK_SAMPLE,
+    'hold-sample': FALLBACK_SAMPLE, 'withhold': FALLBACK_SAMPLE,
+    '保样本': FALLBACK_SAMPLE, '样本': FALLBACK_SAMPLE,
+}
 
 
 def text(value, label, limit=120):
@@ -24,16 +48,61 @@ def window(data):
     return start, end
 
 
+def fallback_policy(data):
+    for key in ('holdout_fallback', 'control_fallback', 'fallback_policy', 'holdout_mode', 'fallback'):
+        if key in data and data[key] is not None:
+            raw = data[key]
+            if type(raw) is bool:
+                return FALLBACK_SAMPLE if raw else FALLBACK_SCREEN
+            if not isinstance(raw, str):
+                raise ValueError('holdout fallback must be "screen" or "sample"')
+            canonical = _FALLBACK_ALIASES.get(raw.strip().casefold()) or _FALLBACK_ALIASES.get(raw.strip())
+            if canonical is None:
+                raise ValueError('holdout fallback must be "screen" (preserve picture) or "sample" (preserve sample)')
+            return canonical
+    for key in ('protect_sample', 'preserve_sample', 'keep_sample', 'sample_only'):
+        if data.get(key) is True:
+            return FALLBACK_SAMPLE
+    for key in ('preserve_screen', 'keep_screen', 'screen_first'):
+        if data.get(key) is True:
+            return FALLBACK_SCREEN
+    # The broadcast service keeps the picture unless the edition explicitly
+    # chooses to protect the control sample.
+    return FALLBACK_SCREEN
+
+
 def settings(data):
     return {'holdout_bp': integer(data.get('holdout_bp', 0), 'holdout_bp', 0, 10000),
             'min_sample': integer(data.get('min_sample', 3), 'min_sample', 1, 500),
             'budget': integer(data.get('budget', 180), 'budget', 1, 3600),
-            'scope_floor': integer(data.get('scope_floor', 2), 'scope_floor', 1, 30)}
+            'scope_floor': integer(data.get('scope_floor', 2), 'scope_floor', 1, 30),
+            'holdout_fallback': fallback_policy(data)}
+
+
+def subject(value):
+    if type(value) is int and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or not SUBJECT_RE.fullmatch(value):
+        raise ValueError('subject must be a 1–64 character identifier of letters, digits, "." "_" ":" "-"')
+    return value
+
+
+def stable_bucket(identity):
+    """Edition-independent 0..9999 placement bucket for a stable assignment key."""
+    digest = blake2s(('segment-holdout-v1:' + identity).encode('utf-8'), digest_size=8).digest()
+    return int.from_bytes(digest, 'big') % BUCKET_MOD
+
+
+def cohort_of_bucket(bucket, holdout_bp):
+    """Buckets in [0, holdout_bp) form the control holdout (two成 == 2000 bp)."""
+    if holdout_bp > 0 and 0 <= bucket < holdout_bp:
+        return COHORT_CONTROL
+    return COHORT_TREATMENT
 
 
 def assignment_key(request):
     ctx = request['input']
-    return request['scope'] + ':' + ctx.get('subject', request['receipt'])
+    return request['scope'] + ':' + (ctx.get('subject') or request['receipt'])
 
 
 def segment(request):
@@ -88,8 +157,13 @@ def preview(data):
     if baseline not in candidates:
         raise ValueError('baseline must identify a candidate')
     config = {'settings': settings(data), 'baseline': baseline, 'entries': candidates}
-    order = select(config, context_values, observation_states, {}, integer(data.get('bucket', 0), 'bucket', 0, 9999))
-    return {'results': order, 'missing': sorted(set(candidates) - {item['key'] for item in order}),
+    bucket = integer(data.get('bucket', 0), 'bucket', 0, 9999)
+    cohort = cohort_of_bucket(bucket, config['settings']['holdout_bp'])
+    order = select(config, context_values, observation_states, {}, bucket)
+    selected_row, routing = route_selection(order, config, cohort, baseline)
+    return {'results': order, 'selected': selected_row['key'] if selected_row else None,
+            'group': cohort, 'cohort': cohort, 'bucket': bucket, 'routing': routing,
+            'missing': sorted(set(candidates) - {item['key'] for item in order}),
             'states': {key: frame['state'] for key, frame in observation_states.items()}}
 
 
@@ -119,10 +193,12 @@ def observation(schema, data):
 
 
 def context(data):
+    raw_subject = data.get('subject')
     return {'segment': identifier(data['discipline'], 'discipline'), 'channel': identifier(data['channel'], 'channel'),
             'reading_distance': integer_field(data,'reading_distance',100,3), 'entries': integer_field(data,'entries',25,1),
             'requires_audio': switch(data['requires_audio'],'requires_audio'), 'min_nits': integer_field(data,'min_nits',6000),
-            'max_lag': integer_field(data,'max_lag_ms',5000), 'cue': identifier(data['cue'],'cue')}
+            'max_lag': integer_field(data,'max_lag_ms',5000), 'cue': identifier(data['cue'],'cue'),
+            'subject': subject(raw_subject) if raw_subject is not None else None}
 
 
 def suitability(item, state, ask):
@@ -159,3 +235,39 @@ def select(active, ask, sources, history, bucket):
         results.append(choice(key, strength + min(capacity - ask['entries'], 8) / 8, reason,
                               caption_entries=capacity, label=config['label']))
     return score_order(results)
+
+
+def route_selection(ranked, active, cohort, control_item=None):
+    """Apply the immutable cohort policy to a ranked admissible list.
+
+    The control cohort is bound to the control board captured at assignment
+    time (usually the edition baseline). When that board is no longer
+    admissible in the active edition the system applies the edition's
+    ``holdout_fallback`` policy: ``screen`` reroutes to the best available
+    board (audience stays in the control cohort and is flagged as crossed)
+    while ``sample`` withholds exposure so the control sample stays pure.
+    Returns ``(selected_row_or_None, routing_detail)``.
+    """
+    settings = active.get('settings') or {}
+    baseline = active.get('baseline')
+    target = control_item or baseline
+    if cohort != COHORT_CONTROL or not target:
+        selected = ranked[0] if ranked else None
+        return selected, {'mode': 'ranked', 'cohort': cohort, 'target': None,
+                          'item': selected['key'] if selected else None, 'crossed': False}
+    by_key = {row['key']: row for row in ranked}
+    control_row = by_key.get(target)
+    if control_row is not None:
+        return control_row, {'mode': 'control_board', 'cohort': cohort, 'target': target,
+                             'item': target, 'crossed': False}
+    policy_mode = settings.get('holdout_fallback', FALLBACK_SCREEN)
+    if policy_mode == FALLBACK_SAMPLE:
+        return None, {'mode': 'control_withheld', 'cohort': cohort, 'target': target,
+                      'item': None, 'crossed': False, 'reason': 'control_board_unavailable'}
+    if ranked:
+        selected = ranked[0]
+        return selected, {'mode': 'screen_fallback', 'cohort': cohort, 'target': target,
+                          'item': selected['key'], 'crossed': True,
+                          'reason': 'control_board_unavailable'}
+    return None, {'mode': 'no_admissible_board', 'cohort': cohort, 'target': target,
+                  'item': None, 'crossed': False, 'reason': 'no_admissible_board'}

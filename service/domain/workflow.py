@@ -1,5 +1,5 @@
 """Wire the operator's actions to publication, input, and exposure transactions."""
-from . import dispatch, editions, events, live_sources, strategy
+from . import dispatch, editions, events, holdout, live_sources, strategy
 
 
 def configure(db):
@@ -7,6 +7,7 @@ def configure(db):
     live_sources.configure(db)
     dispatch.configure(db)
     events.configure(db)
+    holdout.configure(db)
 
 
 def publish(db, data):
@@ -19,6 +20,14 @@ def source_view(db, data):
     active = editions.active(db)
     return {'epoch': active['epoch'], 'edition': active['edition'], 'scope': scope,
             'sources': {key: live_sources.view(db, scope, key, at, active['ttl']) for key in active['entries']}}
+
+
+def holdout_summary(db, data):
+    return holdout.report(db, data, strategy, section='all')
+
+
+def holdout_impact(db, data):
+    return holdout.report(db, data, strategy, section='impact')
 
 
 ACTIONS = {
@@ -45,6 +54,13 @@ ACTIONS = {
     'read-feedback-summary': lambda db, data: events.summary(db, data, strategy),
     'unresolved-feedback': lambda db, data: events.unresolved(db, data, strategy),
     'sample-outcomes': lambda db, data: events.sample(db, data, strategy),
+    # Segment holdout readback: cohort rates plus decommission impact/cost.
+    'read-holdout-summary': holdout_summary,
+    'read-holdout-report': holdout_summary,
+    'holdout-readback': holdout_summary,
+    'segment-holdout-readback': holdout_summary,
+    'read-group-readback': holdout_summary,
+    'read-holdout-impact': holdout_impact,
 }
 if strategy.SHADOW:
     ACTIONS['mirror-search-query'] = lambda db, data: dispatch.mirror(db, data, strategy)
